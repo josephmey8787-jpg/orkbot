@@ -1,0 +1,88 @@
+from flask import Flask, request
+from twilio.twiml.messaging_response import MessagingResponse
+from telegram import Update, Bot
+from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
+import selenium
+from selenium import webdriver
+from selenium.webdriver.common.by import By
+from selenium.webdriver.chrome.options import Options
+from webdriver-manager.chrome import ChromeDriverManager
+import time
+import threading
+import os
+
+app = Flask(__name__)
+
+# Platzhalter mit Beispielen:
+TWILIO_SID = os.getenv('TWILIO_SID', 'AC5ce5eb3fd9cf1cb8bb54e89f89acba2e')  # Dein Twilio SID
+TWILIO_TOKEN = os.getenv('TWILIO_TOKEN', '708d991344217d2bcd82ff748418cb07')  # Dein Twilio Auth Token
+TWILIO_PHONE = os.getenv('TWILIO_PHONE', '+18259005784')  # Deine Twilio-Nummer
+TELEGRAM_TOKEN = os.getenv('TELEGRAM_TOKEN', '8030157131:AAF4N1bTXTHBfErTqyPuVqejZZzXQ0CEp_8')  # Dein Telegram Bot Token
+ADMIN_ID = 8154706186  # Deine Telegram User-ID (hole mit /id in Bot)
+
+otp_store = {}
+
+def get_driver():
+    options = Options()
+    options.add_argument('--headless')
+    options.add_argument('--no-sandbox')
+    options.add_argument('--disable-dev-shm-usage')
+    options.binary_location = '/usr/bin/google-chrome'  # Für Render/Chromium
+    return webdriver.Chrome(ChromeDriverManager().install(), options=options)
+
+def simulate_otp_request(url, username, password):
+    driver = get_driver()
+    driver.get(url)
+    time.sleep(2)
+    driver.find_element(By.ID, 'username_field').send_keys(username)  # Anpassen an reale Website (z.B. ID 'username')
+    driver.find_element(By.ID, 'password_field').send_keys(password)  # Anpassen an reale Website (z.B. ID 'password')
+    driver.find_element(By.ID, 'login_button').click()  # Anpassen an reale Website (z.B. ID 'login')
+    time.sleep(5)  # Warte auf OTP-Verifizierung
+    driver.quit()
+
+@app.route('/sms', methods=['POST'])
+def sms():
+    incoming_msg = request.values.get('Body', '').strip()
+    from_number = request.values.get('From', '').strip()
+    if 'OTP' in incoming_msg.upper() or any(char.isdigit() for char in incoming_msg):
+        otp_code = ''.join([c for c in incoming_msg if c.isdigit()])[:6]  # Extrahiere 6-stelligen Code
+        otp_store['latest'] = otp_code
+    resp = MessagingResponse()
+    return str(resp)
+
+async def otp_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        await update.message.reply_text('Zugriff verweigert.')
+        return
+    try:
+        args = context.args
+        if len(args) < 3:
+            await update.message.reply_text('Benutzung: /otp <url> <username> <password>')
+            return
+        url = args[0]
+        username = args[1]
+        password = args[2]
+        await update.message.reply_text('Starte OTP-Anfrage...')
+        thread = threading.Thread(target=simulate_otp_request, args=(url, username, password))
+        thread.start()
+        time.sleep(10)  # Warte auf SMS
+        if 'latest' in otp_store:
+            await update.message.reply_text(f'OTP: {otp_store["latest"]}')
+            del otp_store['latest']
+        else:
+            await update.message.reply_text('Keine OTP empfangen.')
+    except Exception as e:
+        await update.message.reply_text(f'Fehler: {str(e)}')
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text('/otp <url> <username> <password> - Holt OTP\n/help - Zeigt dies')
+
+def main():
+    application = ApplicationBuilder().token(TELEGRAM_TOKEN).build()
+    application.add_handler(CommandHandler('otp', otp_command))
+    application.add_handler(CommandHandler('help', help_command))
+    application.run_polling()
+
+if __name__ == '__main__':
+    threading.Thread(target=main).start()
+    app.run(host='0.0.0.0', port=5000)
